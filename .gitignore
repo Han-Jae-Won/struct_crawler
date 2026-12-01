@@ -1,0 +1,17 @@
+# 브라우저 프로필 (쿠키, 로그인 정보)
+.chrome_profile/
+.reader_profile/
+
+# 수집 결과와 개인 설정
+output/
+
+# 빌드 결과 (build_exe.bat 으로 다시 만듦)
+build/
+*.exe
+*.spec
+
+# 파이썬
+__pycache__/
+*.pyc
+.pytest_cache/
+.env

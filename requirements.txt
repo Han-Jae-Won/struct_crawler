@@ -1,0 +1,6 @@
+websocket-client
+pillow
+beautifulsoup4
+psutil
+pywin32
+pypdf
