@@ -12,6 +12,10 @@ from reading import _key
 MIN_CHARS = 80
 
 
+class NoText(ValueError):
+    """PDF에 읽을 글자가 없다. 다시 읽어도 같다."""
+
+
 class NeedText(ValueError):
     """자동으로 가져올 수 없어 사용자가 본문을 넣어 주어야 한다."""
 
@@ -42,7 +46,7 @@ def from_html(path):
     return from_soup(BeautifulSoup(Path(path).read_bytes(), "html.parser", from_encoding="utf-8"))
 
 
-def from_pdf(path):
+def from_pdf(path, stop=lambda: None, on_text=lambda s: None):
     from pypdf import PdfReader
     try:
         reader = PdfReader(str(path))
@@ -50,13 +54,20 @@ def from_pdf(path):
         if len(clean(text)) < MIN_CHARS:  # 캡처해서 만든 그림 PDF는 글자를 인식한다
             images = [i.image.convert("RGB") for p in reader.pages for i in p.images]
             if images:
-                text = capture.read_images(images)
+                on_text("PDF의 글자를 읽는 중...")
+                text = capture.read_images(images, stop, on_text=on_text)
+    except ValueError as e:
+        if "글자 인식" in str(e) or "OCR" in str(e):
+            raise
+        raise ValueError(f"PDF를 읽지 못했습니다: {e}")
     except Exception as e:
+        if type(e).__name__ == "Cancelled":
+            raise
         raise ValueError(f"PDF를 읽지 못했습니다: {e}")
     try:
         return check(text)
     except ValueError:
-        raise ValueError("PDF에서 글자를 찾지 못했습니다. (그림으로 저장된 PDF일 수 있습니다)")
+        raise NoText("PDF에서 글자를 찾지 못했습니다.")
 
 
 def from_clipboard(text, items):

@@ -95,7 +95,7 @@ class Library:
         return b, read_index(b[3])[1], Reading(b[3], quiet=True)
 
     # ---------- 본문 ----------
-    def pdf_text(self, pdf, only_cache=False):
+    def pdf_text(self, pdf, only_cache=False, check=lambda: None, on_text=lambda s: None):
         """PDF의 글자. 한 번 읽은 것은 기억한다. 못 읽으면 빈 글, 아직 안 읽었으면 None."""
         s = Path(pdf).stat()
         key = [str(pdf), s.st_size, s.st_mtime_ns]
@@ -110,9 +110,9 @@ class Library:
             return None
         import content
         try:
-            text = content.from_pdf(pdf)
-        except ValueError:
-            text = ""
+            text = content.from_pdf(pdf, check, on_text)
+        except content.NoText:
+            text = ""  # 글자가 없는 PDF. 시간 초과 같은 일시적인 실패는 기억하지 않는다.
         self.cache.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".part")
         tmp.write_text(json.dumps({"key": key, "text": text}, ensure_ascii=False), encoding="utf-8")
@@ -138,9 +138,9 @@ class Library:
                         late = time.monotonic() > end
                         if not late and self.pdf_text(pdf, True) is None:
                             on_step(f"PDF 읽는 중: {it['title']}")
-                        text = self.pdf_text(pdf, late)
-                    except OSError:
-                        text = ""
+                        text = self.pdf_text(pdf, late, check)
+                    except (OSError, ValueError):
+                        text = None  # 다음에 다시 읽는다
                     left += text is None
                     parts.append(("본문", text or ""))
                 for kind, text in parts:

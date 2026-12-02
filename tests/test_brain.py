@@ -94,7 +94,7 @@ pdf = A / "pdf" / "x.pdf"; pdf.parent.mkdir(); Image.new("RGB", (50, 50)).save(p
 note.files[U[5]] = str(pdf); note.save()
 import content
 reads = []
-content.from_pdf = lambda p: (reads.append(p), "고양이 백신은 매년 접종한다. " * 20)[1]
+content.from_pdf = lambda p, *a: (reads.append(p), "고양이 백신은 매년 접종한다. " * 20)[1]
 
 lib = Library(out)
 assert [b[0] for b in lib.books()] == ["wikidocs/1_가", "wikidocs/2_나"]

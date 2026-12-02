@@ -4,6 +4,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
+from types import SimpleNamespace
 from tkinter import filedialog, messagebox, ttk
 
 import ai
@@ -11,6 +12,7 @@ import capture
 import content
 import url_index
 import reading
+from glob import escape as glob_escape
 
 ENGINES = {"Claude (클라우드)": "claude", "로컬 LLM": "local"}
 AUTO_MS = 1500
@@ -57,6 +59,10 @@ class AiBox:
         ttk.Button(head, text="크게 보기", command=self.big_summary).pack(side="right", padx=px(6))
         row = ttk.Frame(box)
         row.pack(fill="x", pady=(0, px(4)))
+        self.b_ai_pdf = ttk.Button(row, text="PDF 요약하기", command=lambda: self.ai_button("pdf"))
+        self.b_ai_pdf.pack(side="right")
+        self.b_ai_cap = ttk.Button(row, text="캡처 요약하기", command=lambda: self.ai_button("capture"))
+        self.b_ai_cap.pack(side="right", padx=px(6))
         ttk.Button(row, text="본문 붙여넣기", command=self.ai_paste).pack(side="left")
         ttk.Button(row, text="파일에서", command=self.ai_file).pack(side="left", padx=px(6))
         ttk.Checkbutton(row, text="선택하면 자동 요약", variable=self.ai_auto,
@@ -187,14 +193,18 @@ class AiBox:
         self.ai_put(n, text, "저장한 파일")
 
     # ---------- 실행 ----------
-    def ai_button(self):
+    def ai_button(self, mode="screen"):
+        """요약하기: 지금 화면을 캡처해 글자를 읽는다. 캡처·PDF 요약하기: 저장한 파일을 읽고, 없으면 캡처해 저장한다."""
         if self.ai_job:
-            self.ai_job.cancel()
+            if mode == "screen":
+                self.ai_job.cancel()
+            else:
+                self.ai_info.configure(text="다른 작업이 진행 중입니다.")
             return
         if self.ai_current() is not None:
-            self.ai_start(screen=True)
+            self.ai_start(screen=True, mode=mode)
 
-    def ai_start(self, screen=False):
+    def ai_start(self, screen=False, mode="screen"):
         # screen: 버튼을 직접 눌렀을 때만 브라우저 화면을 캡처한다 (자동 요약은 하지 않음)
         if self.ai_job:
             self.ai_info.configure(text="다른 요약이 진행 중입니다.")
@@ -214,7 +224,8 @@ class AiBox:
         job.shot = None
         job.url, job.path, job.title, job.kind = it["url"], self.path, it["title"], self.ai_kind.get()
         job.model, job.pdf, job.ready = self.ai_models[engine], self.note.pdf(it["url"]), self.ai_texts.get(it["url"])
-        job.screen, job.items = screen, list(self.items)
+        job.screen, job.items, job.mode = screen, list(self.items), mode
+        job.png, job.pdf_target, job.output = self.shot_path(n, "png"), self.shot_path(n, "pdf"), self.output
         self.ai_job = job
         self.b_ai.configure(text="중지")
         self.ai_show("본문을 읽는 중...", job.model)
@@ -235,12 +246,21 @@ class AiBox:
                 out.put(("stop", job, "중지했습니다." if job.stopped.is_set() else str(e)))
         threading.Thread(target=work, daemon=True).start()
 
-    @staticmethod
-    def ai_source(job, on_text):
-        """본문과 출처: 붙여넣은 글, 연결한 PDF, 열어 둔 브라우저 화면, 웹페이지 순서."""
-        if job.ready:
+    def ai_source(self, job, on_text):
+        """본문과 출처.
+
+        요약하기: 열어 둔 브라우저 화면 → (창이 없으면) 붙여넣은 글, 연결한 PDF, 웹페이지
+        캡처 요약하기: 저장한 캡처 그림 → (없으면) 화면을 캡처해 그림으로 저장
+        PDF 요약하기: 연결한 PDF → (없으면) 화면을 캡처해 PDF로 저장하고 연결
+        자동 요약: 붙여넣은 글, 연결한 PDF, 웹페이지 (화면은 캡처하지 않음)
+        """
+        if job.screen and job.mode == "capture":
+            return self.ai_from_capture(job, on_text)
+        if job.screen and job.mode == "pdf":
+            return self.ai_from_pdf(job, on_text)
+        if job.ready and not job.screen:
             return job.ready
-        if job.screen and not job.pdf:
+        if job.screen:
             try:
                 try:
                     text, note = capture.capture_text(job.title, job.check, on_text, job.on_cancel)
@@ -249,10 +269,71 @@ class AiBox:
                 return (content.from_ocr(text, job.items, job.title),
                         "화면 캡처(OCR)" + (f", {note}" if note else ""))
             except capture.NoWindow:
-                # 자동 접속을 허용하는 사이트면 웹페이지에서 읽는다
-                if url_index.no_auto(job.url):
+                if job.ready:
+                    return job.ready
+                # PDF가 있거나 자동 접속을 허용하는 사이트면 거기서 읽는다
+                if not job.pdf and url_index.no_auto(job.url):
                     raise
+        if job.pdf:
+            return self.ai_pdf_text(job, job.pdf, on_text), "연결한 PDF"
         return content.get(job.url, job.pdf)
+
+    @staticmethod
+    def ai_pngs(png):
+        """저장한 캡처 그림. 길어서 나뉜 것(_2, _3...)도 순서대로."""
+        if not png.exists():
+            return []
+        more = []
+        for p in png.parent.glob(f"{glob_escape(png.stem)}_*.png"):
+            tail = p.stem[len(png.stem) + 1:]
+            if tail.isdigit():
+                more.append((int(tail), p))
+        return [png] + [p for _, p in sorted(more)]
+
+    def ai_grab(self, job, on_text):
+        """지금 화면을 캡처한다. → (그림들, 안내)"""
+        try:
+            return capture.capture_images(job.title, job.check, on_text)
+        finally:
+            on_text(None)  # 앞으로 올라온 브라우저 위로 뷰어를 다시 올린다
+
+    def ai_read(self, job, images, on_text):
+        text = capture.read_images(images, job.check, job.on_cancel, on_text)
+        return content.from_ocr(text, job.items, job.title)
+
+    def ai_from_capture(self, job, on_text):
+        pngs = self.ai_pngs(job.png)
+        if pngs:
+            from PIL import Image
+            images = []
+            for p in pngs:
+                with Image.open(p) as im:
+                    images.append(im.convert("RGB"))
+            return self.ai_read(job, images, on_text), "저장한 캡처 그림"
+        images, note = self.ai_grab(job, on_text)
+        job.check()
+        capture.save_png(images, job.png)
+        self.ai_out.put(("made", job, SimpleNamespace(target=job.png, url=job.url, path=job.path, pdf=False)))
+        return self.ai_read(job, images, on_text), "화면 캡처(그림 저장)" + (f", {note}" if note else "")
+
+    def ai_from_pdf(self, job, on_text):
+        pdf = job.pdf or (job.pdf_target if job.pdf_target.exists() else None)
+        if pdf:
+            return self.ai_pdf_text(job, pdf, on_text), "저장한 PDF"
+        images, note = self.ai_grab(job, on_text)
+        job.check()
+        capture.save_pdf(images, job.pdf_target)
+        self.ai_out.put(("made", job, SimpleNamespace(target=job.pdf_target, url=job.url, path=job.path, pdf=True)))
+        return self.ai_read(job, images, on_text), "화면 캡처(PDF 저장)" + (f", {note}" if note else "")
+
+    @staticmethod
+    def ai_pdf_text(job, pdf, on_text):
+        """PDF의 글자. 한 번 읽은 것은 기억해 두어 다음에는 바로 쓴다."""
+        from library import Library
+        text = Library(job.output).pdf_text(pdf, check=job.check, on_text=on_text)
+        if not text:
+            raise ValueError("PDF에서 글자를 찾지 못했습니다.")
+        return content.from_ocr(text, job.items, job.title)
 
     def ai_poll(self):
         last = None
@@ -260,6 +341,9 @@ class AiBox:
             kind, job, value = self.ai_out.get()
             if kind == "article":
                 self.ai_store(job, value)
+                continue
+            if kind == "made":
+                self.ai_made(value)
                 continue
             if kind == "text":
                 if value is None:
@@ -294,6 +378,16 @@ class AiBox:
         elif last and last[0].url == self.ai_url and last[0] is self.ai_job:
             self.ai_show(last[1], last[0].model)
             self.ai_text.see("end")
+
+    def ai_made(self, made):
+        """요약하면서 캡처해 저장한 파일을 기록한다. PDF는 그 글에 연결한다."""
+        try:
+            if made.pdf:
+                self.shot_link(made)
+        except OSError as e:
+            self.notice.configure(text=f"기록 저장 실패: {e}")
+        self.shot_info.configure(text=f"저장함: {made.target.name}")
+        self.saved_file(made.target)
 
     def ai_store(self, job, value):
         # 그사이 책을 바꿨으면 그 책의 기록을 새로 읽어 저장한다

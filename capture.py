@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -331,8 +332,9 @@ $as=([System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask'
 function W($o,$t){$k=$as.MakeGenericMethod($t).Invoke($null,@($o));$k.Wait()|Out-Null;$k.Result}
 $e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]::new('ko'))
 if(-not $e){throw 'NO_KO'}
-$all=@()
 foreach($p in (Get-ChildItem -LiteralPath $env:OCR_DIR -Filter *.png|Sort-Object Name)){
+ $done=Join-Path $env:OCR_DIR ($p.BaseName+'.json')
+ if(Test-Path -LiteralPath $done){continue}
  $f=W ([Windows.Storage.StorageFile]::GetFileFromPathAsync($p.FullName)) ([Windows.Storage.StorageFile])
  $s=W ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
  $d=W ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder])
@@ -341,44 +343,73 @@ foreach($p in (Get-ChildItem -LiteralPath $env:OCR_DIR -Filter *.png|Sort-Object
  $lines=@()
  foreach($l in $r.Lines){$y0=1e9;$y1=0;$x0=1e9;foreach($w in $l.Words){$q=$w.BoundingRect;$y0=[Math]::Min($y0,$q.Y);$y1=[Math]::Max($y1,$q.Y+$q.Height);$x0=[Math]::Min($x0,$q.X)}
   $lines+=@{t=$l.Text;x=$x0;y=$y0;b=$y1}}
- $all+=,@($lines); $s.Dispose()
+ $s.Dispose(); $b.Dispose()
+ $j=ConvertTo-Json -InputObject @($lines) -Depth 4 -Compress
+ [IO.File]::WriteAllText($done+'.part',$j,(New-Object Text.UTF8Encoding $false))
+ Move-Item -LiteralPath ($done+'.part') -Destination $done -Force
 }
-$j=ConvertTo-Json -InputObject @($all) -Depth 5 -Compress
-[IO.File]::WriteAllText((Join-Path $env:OCR_DIR 'out.json'),$j,(New-Object Text.UTF8Encoding $false))
 """
 
 
-def ocr(images, check=lambda: None, on_process=lambda kill: None):
-    """그림마다 [(글, 왼쪽, 위, 아래)] 목록. 좌표는 원래 그림 기준."""
+STALL = 90       # 한 장을 읽는 데 이보다 오래 걸리면 멈춘 것으로 본다(초)
+OCR_WIDTH = 2400  # 작은 글씨는 키워야 잘 읽히지만 너무 크면 느리다
+
+
+def ocr(images, check=lambda: None, on_process=lambda kill: None, on_step=lambda n, total: None):
+    """그림마다 [(글, 왼쪽, 위, 아래)] 목록. 좌표는 원래 그림 기준.
+
+    장마다 결과를 파일로 남긴다. 한 장에서 오래 멈추면 남은 장만 한 번 더 읽는다.
+    """
     with tempfile.TemporaryDirectory(prefix="viewer_ocr_", ignore_cleanup_errors=True) as d:
-        scales = []
+        d, scales = Path(d), []
         for n, img in enumerate(images):
-            k = min(2.0, 9500 / max(img.size))  # 작은 글씨는 키워야 잘 읽힌다
+            k = max(1.0, min(2.0, OCR_WIDTH / img.width, 9500 / max(img.size)))
+            k = min(k, 9500 / max(img.size))
             scales.append(k)
-            img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS).save(
-                Path(d) / f"{n:04d}.png")
+            img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS).save(d / f"{n:04d}.png")
         check()
         code = base64.b64encode(OCR_PS.encode("utf-16-le")).decode()
-        p = subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", code],
-            env={**os.environ, "OCR_DIR": d}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
-        on_process(p.kill)
-        try:
-            _, err = p.communicate(timeout=180)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.communicate()
-            raise ValueError("글자 인식 시간이 초과되었습니다.")
-        check()
-        out = Path(d) / "out.json"
-        if p.returncode or not out.exists():
-            if b"NO_KO" in err:
+        total = len(images)
+        for attempt in range(2):
+            p = subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", code],
+                env={**os.environ, "OCR_DIR": str(d)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+            on_process(p.kill)
+            err, last, seen = [], time.monotonic(), -1
+            reader = threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True)
+            reader.start()
+            try:
+                while p.poll() is None:
+                    time.sleep(0.25)
+                    check()
+                    done = len(list(d.glob("*.json")))
+                    if done != seen:
+                        seen, last = done, time.monotonic()
+                        on_step(done, total)
+                    elif time.monotonic() - last > STALL:
+                        break
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+            reader.join(5)
+            check()
+            done = len(list(d.glob("*.json")))
+            on_step(done, total)
+            if done == total:
+                break
+            if b"NO_KO" in b"".join(e or b"" for e in err):
                 raise ValueError("Windows에 한국어 OCR이 없습니다. 설정 → 언어에서 한국어를 추가하세요.")
-            raise ValueError("글자 인식에 실패했습니다.")
-        data = json.loads(out.read_text(encoding="utf-8"))
-    return [[(x["t"], x["x"] / k, x["y"] / k, x["b"] / k) for x in lines or []]
-            for lines, k in zip(data, scales)]
+            if attempt:
+                raise ValueError(f"글자 인식이 멈췄습니다. ({done}/{total}장까지 읽음) 잠시 뒤 다시 시도하세요.")
+        out = []
+        for n, k in enumerate(scales):
+            lines = json.loads((d / f"{n:04d}.json").read_text(encoding="utf-8-sig") or "[]")
+            if isinstance(lines, dict):
+                lines = [lines]
+            out.append([(x["t"], x["x"] / k, x["y"] / k, x["b"] / k) for x in lines or []])
+    return out
 
 
 # =====================================
@@ -476,9 +507,10 @@ def save_pdf(images, path):
     tmp.replace(path)
 
 
-def read_images(images, check=lambda: None, on_process=lambda kill: None):
+def read_images(images, check=lambda: None, on_process=lambda kill: None, on_text=lambda s: None):
     parts = [s for img in images for s in slices(img)]
-    return "\n".join(t for page in ocr(parts, check, on_process)
+    step = lambda n, total: on_text(f"글자를 읽는 중... {n}/{total}장")  # noqa: E731
+    return "\n".join(t for page in ocr(parts, check, on_process, step)
                      for t, _, _, _ in sorted(page, key=lambda v: (v[2], v[1])))
 
 
@@ -489,7 +521,7 @@ def capture_text(title, check=lambda: None, on_text=lambda s: None, on_process=l
     if save:
         save_png(images, SAVE_DIR / f"{safe_name(title, 60)}_{datetime.now():%Y%m%d_%H%M%S}.png")
     on_text("글자를 읽는 중...")
-    return read_images(images, check, on_process), note
+    return read_images(images, check, on_process, on_text), note
 
 
 def main():
