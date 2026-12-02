@@ -131,7 +131,8 @@ def save_summaries(path, book, rows, note):
     made = []
     for it in rows:
         s = note.summaries[it["url"]]
-        info = " · ".join(x for x in (s.get("kind"), s.get("model"), s.get("source"), s.get("at")) if x)
+        info = " · ".join(x for x in (s.get("kind"), s.get("model"), s.get("source"), s.get("at"),
+                                       s.get("check") and f"확인 필요: {s['check']}") if x)
         made.append((" ".join(it["title"].split()), it["url"], info, s.get("text", "")))
     if ext == "docx":
         body = [_p(title, 36, True)]
@@ -149,6 +150,26 @@ def save_summaries(path, book, rows, note):
         out = [title, "=" * 40, ""]
         for head, url, info, text in made:
             out += ([head] if len(made) > 1 else []) + [url, f"AI 요약 ({info})", "", text, "", "-" * 40, ""]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+
+
+def save_text(path, title, info, text):
+    """제목이 있는 글 하나를 docx, md, txt로 저장한다. [소제목] 줄은 굵게 쓴다."""
+    ext = str(path).lower().rsplit(".", 1)[-1]
+    if ext == "docx":
+        body = [_p(title, 36, True), _p(info, 18, color="666666")]
+        for s in text.split("\n"):
+            head = s.startswith("[") and s.rstrip().endswith("]")
+            body.append(_p(s, 26 if head else 22, head))
+        _write_docx(path, body)
+        return
+    if ext == "md":
+        rows = [f"## {s.strip()[1:-1]}" if s.startswith("[") and s.rstrip().endswith("]") else s
+                for s in text.split("\n")]
+        out = [f"# {title}", "", f"*{info}*", "", *rows, ""]
+    else:
+        out = [title, "=" * 40, info, "", text, ""]
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(out))
 

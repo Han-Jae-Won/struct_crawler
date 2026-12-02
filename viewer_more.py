@@ -68,7 +68,8 @@ class More:
              + [sep, ("장 모두 접기", lambda: self.fold_all(True)),
                 ("장 모두 펼치기", lambda: self.fold_all(False))]),
             ("목록 뽑기", copies + [sep] + saves),
-            ("도구", [("전체 책 검색...", self.search_dialog), ("목차 변경 비교(HTML)...", self.choose_compare),
+            ("도구", [("내 자료에 질문...\tCtrl+K", self.ask_window), ("책 전체 정리...", self.book_window), sep,
+                    ("전체 책 검색...", self.search_dialog), ("목차 변경 비교(HTML)...", self.choose_compare),
                     ("PDF 폴더 짝 맞추기...", self.choose_pdf_dir), sep,
                     ("요약하기 / 중지", self.ai_button), ("요약 크게 보기", self.big_summary), ("요약 복사", self.ai_copy),
                     ("요약을 파일로 저장...", self.summary_save),
@@ -84,6 +85,7 @@ class More:
                      ("단축키", lambda: self.help_window("단축키")),
                      ("문제 해결", lambda: self.help_window("문제 해결")),
                      ("도움말 PDF로 저장...", self.help_save), sep,
+                     ("MCP 서버 안내", self.mcp_info),
                      ("기록 폴더 열기", self.open_data), ("프로그램 정보", self.about)])):
             b = ttk.Menubutton(bar, text=name, style="Menu.TMenubutton")
             b["menu"] = self.make_menu(b, entries)

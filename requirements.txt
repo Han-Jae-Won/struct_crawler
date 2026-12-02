@@ -4,3 +4,7 @@ beautifulsoup4
 psutil
 pywin32
 pypdf
+# 요약·질문·책 정리(brain.py), MCP 서버(mcp_server.py)
+langchain-core>=1.1,<2
+langgraph>=1.0,<2
+mcp>=1.23,<2

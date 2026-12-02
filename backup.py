@@ -8,7 +8,7 @@ from pathlib import Path
 
 KEEP_AUTO = 30
 MAX_BYTES = 20_000_000
-NAME = re.compile(r"[^/\\:]+/[^/\\:]+/(reading|saved|index)\.json")
+NAME = re.compile(r"[^/\\:]+/[^/\\:]+/(reading|saved|index|book_summary)\.json")
 
 
 def folder(output):
@@ -16,7 +16,7 @@ def folder(output):
 
 
 def _files(output):
-    return [p for n in ("reading", "saved", "index")
+    return [p for n in ("reading", "saved", "index", "book_summary")
             for p in sorted(Path(output).glob(f"*/*/{n}.json"))]
 
 

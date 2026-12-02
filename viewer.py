@@ -18,12 +18,14 @@ import study
 import theme
 import url_index
 from cdp import CDPError
+from library import find_indexes, read_index
 import onetab
 from onetab import OneTab
 from paths import ROOT
 from url_index import NO_AUTO_HOSTS
 from help_pdf import HelpPdf
 from viewer_ai import AiBox
+from viewer_brain import BrainBox
 from viewer_files import FileBox
 from viewer_more import More
 from viewer_open import OpenBox
@@ -33,30 +35,6 @@ OUTPUT = ROOT / "output"
 DEFAULT_SEC, MIN_SEC, MAX_SEC = 10, 5, 3600
 FILTERS = ("전체", "안 읽은 글", "저장 안 한 글", "메모 있는 글", "PDF 있는 글",
            "별표", "복습할 글", "요약 있는 글")
-
-
-def read_index(path):
-    """index.json을 읽어 (책 이름, 항목들)을 돌려준다. 인덱스가 아니면 예외."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    items = [{"title": str(i["title"]), "url": str(i["url"]),
-              "depth": int(i.get("depth", 0))} for i in data["items"]]
-    if not all(i["url"].startswith(("http://", "https://")) for i in items):
-        raise ValueError("웹 주소가 아닌 항목이 있습니다.")
-    return str(data.get("book", "")), items
-
-
-def find_indexes(folder):
-    """폴더와 그 아래 3단계까지의 인덱스를 찾아 [(경로, 책 이름, 글 수)]를 돌려준다."""
-    out = []
-    for pattern in ("index.json", "*/index.json", "*/*/index.json", "*/*/*/index.json"):
-        for p in sorted(Path(folder).glob(pattern)):
-            try:
-                book, items = read_index(p)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                continue  # 다른 프로그램의 index.json
-            if items:
-                out.append((p, book or p.parent.name, len(items)))
-    return out
 
 
 class Notice(ttk.Label):
@@ -75,7 +53,7 @@ class Notice(ttk.Label):
     config = configure
 
 
-class Viewer(More, AiBox, ShotBox, FileBox, HelpPdf, OpenBox, tk.Tk):
+class Viewer(More, AiBox, BrainBox, ShotBox, FileBox, HelpPdf, OpenBox, tk.Tk):
     read_index = staticmethod(read_index)
 
     def __init__(self, output=OUTPUT):
@@ -94,6 +72,7 @@ class Viewer(More, AiBox, ShotBox, FileBox, HelpPdf, OpenBox, tk.Tk):
         self.setup_shot()
         self.setup_help()
         self.setup_open()
+        self.setup_brain()
         self.before = {}  # 나란히 배치하기 전의 창 위치 {창: (원래, 배치한 자리)}
 
         self.tabs, self.states = {}, queue.Queue()
@@ -233,6 +212,7 @@ class Viewer(More, AiBox, ShotBox, FileBox, HelpPdf, OpenBox, tk.Tk):
         self.bind("<F1>", lambda e: self.help_window())
         self.bind("<Control-f>", lambda e: self.focus_find())
         self.bind("<Control-o>", lambda e: self.files_window())
+        self.bind("<Control-k>", lambda e: self.ask_window())
         self.bind("<Control-m>", lambda e: self.toggle_mini())
         for key, d in (("plus", 1), ("equal", 1), ("minus", -1)):
             self.bind(f"<Control-{key}>", lambda e, d=d: self.change_font(d))
@@ -985,7 +965,7 @@ class Viewer(More, AiBox, ShotBox, FileBox, HelpPdf, OpenBox, tk.Tk):
         self.option_file().write_text(json.dumps({
             "one_tab": self.one.get(), "solo": self.solo.get(), "sec": self.read_sec_input(),
             "hotkey": self.hot_on.get(), "side": self.side.get(),
-            **self.more_options(), **self.ai_options(), "recent": self.recent,
+            **self.more_options(), **self.ai_options(), **self.brain_options(), "recent": self.recent,
             "last_book": str(self.path.resolve()) if self.path else None,
         }, ensure_ascii=False), encoding="utf-8")
 

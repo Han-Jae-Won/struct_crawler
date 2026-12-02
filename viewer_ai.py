@@ -117,7 +117,8 @@ class AiBox:
         s = self.note.summaries.get(url) if self.note and url else None
         if s:
             self.ai_show(s.get("text", ""), " · ".join(x for x in (s.get("kind"), s.get("model"),
-                                                                  s.get("source"), s.get("at")) if x))
+                                                                  s.get("source"), s.get("at"),
+                                                                  s.get("check") and f"확인 필요: {s['check']}") if x))
         elif self.ai_job and self.ai_job.url == url and not self.ai_job.shot:
             self.ai_show("요약하는 중...")
         else:
@@ -223,11 +224,11 @@ class AiBox:
             try:
                 text, source = self.ai_source(job, lambda s: out.put(("text", job, s)))
                 job.check()
-                run = ai.run_claude if engine == "claude" else ai.run_local
-                result = run(job.title, text, job.kind, job.model, job,
-                             lambda s: out.put(("text", job, s)))
-                out.put(("done", job, {"text": result, "kind": job.kind, "model": job.model,
-                                       "source": source, "at": time.strftime("%Y-%m-%d %H:%M")}))
+                import brain  # 무거워서 처음 쓸 때 불러온다
+                result, bad = brain.summarize(engine, job.model, job.title, text, job.kind, job,
+                                              lambda s: out.put(("text", job, s)))
+                out.put(("done", job, {"text": result, "kind": job.kind, "model": job.model, "source": source,
+                                       "at": time.strftime("%Y-%m-%d %H:%M"), "check": ", ".join(bad)}))
             except ai.Cancelled:
                 out.put(("stop", job, "중지했습니다."))
             except Exception as e:
@@ -257,6 +258,9 @@ class AiBox:
         last = None
         while not self.ai_out.empty():
             kind, job, value = self.ai_out.get()
+            if kind == "article":
+                self.ai_store(job, value)
+                continue
             if kind == "text":
                 if value is None:
                     self.lift()
@@ -266,7 +270,9 @@ class AiBox:
             last = None
             self.ai_job = None
             self.b_ai.configure(text="요약하기")
-            if kind == "merged":
+            if kind in ("asked", "booked") or job.shot in ("ask", "book"):
+                self.brain_done(kind, job, value)
+            elif kind == "merged":
                 self.merge_done(job, value)
             elif kind == "saved":
                 self.shot_saved(job, value)
@@ -281,7 +287,9 @@ class AiBox:
                     self.notice.configure(text=value.replace("\n", " "))
                 else:
                     self.ai_show(value)
-        if last and last[0].shot:
+        if last and last[0].shot in ("ask", "book"):
+            self.brain_text(last[0], last[1])
+        elif last and last[0].shot:
             self.shot_info.configure(text=last[1].splitlines()[0][:60])
         elif last and last[0].url == self.ai_url and last[0] is self.ai_job:
             self.ai_show(last[1], last[0].model)
